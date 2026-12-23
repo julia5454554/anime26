@@ -8,15 +8,11 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.ParsedAnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import fi.iki.elonen.NanoHTTPD
 import okhttp3.Headers
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 
 class CosXplay : ParsedAnimeHttpSource() {
 
@@ -31,6 +27,18 @@ class CosXplay : ParsedAnimeHttpSource() {
         .set("Accept-Encoding", "identity")
         .build()
 
+    // O CDN (xcdn1.nosofiles.com) exige User-Agent não vazio em toda request — qualquer
+    // UA passa (testado: okhttp, Aniyomi, ExoPlayer, browser → 206; só UA ausente dá 403).
+    // Esses headers acompanham o Video: o download usa direto, e o player usa se respeitar
+    // headers. Sem proxy, o player fala com o CDN usando o UA do próprio client do app.
+    private val videoHeaders: Headers = Headers.Builder()
+        .set(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        )
+        .build()
+
     // Timeouts para a lista nunca ficar carregando para sempre.
     override val client: OkHttpClient = network.client.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -38,17 +46,11 @@ class CosXplay : ParsedAnimeHttpSource() {
         .callTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    // Um único servidor local compartilhado (antes cada instância da fonte criava um novo e nunca parava).
-    private fun getProxy(): ProxyServer = synchronized(lock) {
-        proxy?.takeIf { it.isAlive } ?: ProxyServer(client).also {
-            it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
-            proxy = it
-        }
-    }
-
     // ==================== Populares ====================
 
-    override fun popularAnimeSelector(): String = "div.video-block"
+    // [data-post-id] exclui o bloco de anúncio #special-block (que também usa a classe
+    // video-block, mas não tem data-post-id e aponta para domínio externo de ads).
+    override fun popularAnimeSelector(): String = "div.video-block[data-post-id]"
 
     override fun popularAnimeRequest(page: Int): Request {
         val url = if (page == 1) "$baseUrl/" else "$baseUrl/page/$page/"
@@ -125,16 +127,15 @@ class CosXplay : ParsedAnimeHttpSource() {
 
     // ==================== Vídeos ====================
 
+    // Sem proxy: URL direta do CDN. O token verify já vem na query string do <source>
+    // (validade ~1 ano) e o CDN só exige User-Agent não vazio — garantido via videoHeaders.
     override fun videoListParse(response: Response): List<Video> {
         val document = response.asJsoup()
-        val port = getProxy().listeningPort
         return document.select("video source").mapNotNull { source ->
             val src = source.attr("src")
             if (src.isEmpty()) return@mapNotNull null
             val quality = source.attr("title").ifBlank { "Vídeo" }
-            val encodedUrl = URLEncoder.encode(src, "UTF-8")
-            val localUrl = "http://127.0.0.1:$port/proxy?url=$encodedUrl"
-            Video(localUrl, quality, localUrl)
+            Video(src, quality, src, videoHeaders)
         }
     }
 
@@ -146,19 +147,16 @@ class CosXplay : ParsedAnimeHttpSource() {
 
     // ==================== Helpers ====================
 
-    companion object {
-        private val lock = Any()
-
-        @Volatile
-        private var proxy: ProxyServer? = null
-    }
-
     private fun parseCard(element: Element): SAnime {
-        val link = element.selectFirst("a.thumb")?.attr("href") ?: ""
+        val link = element.selectFirst("a.thumb")?.attr("href").orEmpty()
         val img = element.selectFirst("img.video-img")
-        val thumb = img?.attr("data-src") ?: img?.attr("src") ?: ""
+        // Jsoup attr() devolve "" (não null) quando o atributo não existe, então o ?:
+        // nunca cairia no src. O 1º card da página usa src (eager), os demais data-src.
+        val thumb = img?.let { it.attr("data-src").ifBlank { it.attr("src") } }.orEmpty()
         val slug = link.trimEnd('/').substringAfterLast('/')
-        val title = slug.substringAfter('-', slug).replace("-", " ")
+        val title = element.selectFirst("span.title")?.text()?.ifBlank { null }
+            ?: img?.attr("alt")?.ifBlank { null }
+            ?: slug.substringAfter('-', slug).replace("-", " ")
         return SAnime.create().apply {
             setUrlWithoutDomain(link)
             this.title = title

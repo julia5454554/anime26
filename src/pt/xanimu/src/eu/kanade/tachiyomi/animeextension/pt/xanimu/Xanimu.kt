@@ -1,5 +1,5 @@
 // language: Kotlin, file: src/pt/xanimu/src/eu/kanade/tachiyomi/animeextension/pt/xanimu/Xanimu.kt
-// *listagem/detalhe via OkHttp normal; player via ProxyServer local com Cookie/Referer*
+// *listagem/detalhe via OkHttp normal; player usa URL direta com Cookie/Referer*
 
 package eu.kanade.tachiyomi.animeextension.pt.xanimu
 
@@ -14,7 +14,6 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import fi.iki.elonen.NanoHTTPD
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -25,7 +24,6 @@ import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "Xanimu"
@@ -49,13 +47,6 @@ class Xanimu :
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
-
-    private fun getProxy(): ProxyServer = synchronized(PROXY_LOCK) {
-        proxy?.takeIf { it.isAlive } ?: ProxyServer(client).also {
-            it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
-            proxy = it
-        }
-    }
 
     override fun headersBuilder(): Headers.Builder = Headers.Builder()
         .add("User-Agent", cookieJar.userAgent)
@@ -245,14 +236,17 @@ class Xanimu :
         Log.d(TAG, "videoListParse: ${matches.size} match(es) em $pageUrl")
         if (matches.isEmpty()) return emptyList()
 
-        // *prepara o proxy com o cookie e o Referer que o CDN do Xanimu espera*
-        val proxy = getProxy().apply {
-            cookieHeader = cookieJar.loadForRequest("https://xcdn1.nosofiles.com/".toHttpUrl())
-                .joinToString("; ") { "${it.name}=${it.value}" }
-            referer = pageUrl
-            userAgent = cookieJar.userAgent
-        }
-        val port = proxy.listeningPort
+        // *A reprodução acessa o CDN diretamente; os headers que antes eram
+        // necessários seguem junto com o Video.*
+        val cookieHeader = cookieJar.loadForRequest("https://xcdn1.nosofiles.com/".toHttpUrl())
+            .joinToString("; ") { "${it.name}=${it.value}" }
+        val videoHeaders = Headers.Builder()
+            .set("User-Agent", cookieJar.userAgent)
+            .set("Referer", pageUrl)
+            .set("Origin", baseUrl)
+            .set("Accept", "*/*")
+            .apply { if (cookieHeader.isNotEmpty()) set("Cookie", cookieHeader) }
+            .build()
 
         return matches
             .map { m ->
@@ -264,21 +258,12 @@ class Xanimu :
                     "low" -> "SD (MP4)"
                     else -> "MP4"
                 }
-                val encoded = URLEncoder.encode(upstreamUrl, "UTF-8")
-                val localUrl = "http://127.0.0.1:$port/proxy?url=$encoded"
-                Log.d(TAG, "video: $quality -> $localUrl (upstream $upstreamUrl)")
-                Video(url = localUrl, quality = quality, videoUrl = localUrl)
+                Log.d(TAG, "video: $quality -> $upstreamUrl")
+                Video(url = upstreamUrl, quality = quality, videoUrl = upstreamUrl, headers = videoHeaders)
             }
             .distinctBy { it.videoUrl }
             .sortedByDescending { if (it.quality.contains("HD")) 1 else 0 }
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
-
-    companion object {
-        private val PROXY_LOCK = Any()
-
-        @Volatile
-        private var proxy: ProxyServer? = null
-    }
 }

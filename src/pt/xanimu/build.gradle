@@ -3,12 +3,8 @@
 ext {
     extName = 'Xanimu'
     extClass = '.Xanimu'
-    extVersionCode = 2
+    extVersionCode = 4
     isNsfw = true
 }
 
 apply plugin: "kei.plugins.extension.legacy"
-
-dependencies {
-    implementation("org.nanohttpd:nanohttpd:2.3.1")
-}
