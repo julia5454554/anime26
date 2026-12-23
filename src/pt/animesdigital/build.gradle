@@ -1,0 +1,14 @@
+ext {
+    extName = 'Animes Digital'
+    extClass = '.AnimesDigital'
+    baseUrl = 'https://animesdigital.org'
+    extVersionCode = 12
+    isNsfw = false
+}
+
+apply plugin: "kei.plugins.extension.legacy"
+
+dependencies {
+    implementation(project(":lib:bloggerextractor"))
+    implementation(project(":lib:unpacker"))
+}
